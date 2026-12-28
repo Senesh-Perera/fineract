@@ -68,8 +68,8 @@ query() {
   local db=$1 sql=$2
   case "$ENGINE" in
     postgresql) docker exec -e PGPASSWORD="$DB_PASSWORD" "$CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -U "$DB_USER" -At -F $'\t' -d "$db" -c "$sql" ;;
-    mysql) docker exec -e MYSQL_PWD="$DB_PASSWORD" "$CONTAINER" mysql -u"$DB_USER" -N --batch "$db" -e "$sql" ;;
-    mariadb) docker exec -e MYSQL_PWD="$DB_PASSWORD" "$CONTAINER" mariadb -u"$DB_USER" -N --batch "$db" -e "$sql" ;;
+    mysql) docker exec -e MYSQL_PWD="$DB_PASSWORD" "$CONTAINER" mysql -u"$DB_USER" --default-character-set=utf8mb4 -N --batch "$db" -e "$sql" ;;
+    mariadb) docker exec -e MYSQL_PWD="$DB_PASSWORD" "$CONTAINER" mariadb -u"$DB_USER" --default-character-set=utf8mb4 -N --batch "$db" -e "$sql" ;;
   esac
 }
 
@@ -150,13 +150,13 @@ data_postgresql() {
       WHERE table_schema = current_schema() AND table_name NOT LIKE 'databasechangelog%' AND (table_name, column_name) NOT IN ($MASKED_COLUMNS)
       GROUP BY 1 ORDER BY 1" |
     while IFS=$'\t' read -r table columns; do
-      query "$db" "SELECT x::text FROM (SELECT $columns FROM \"$table\") x" | LC_ALL=C sort | sed "s/^/$table\t/"
+      query "$db" "SELECT replace(replace(x::text, '\', '\\\\'), E'\n', '\n') FROM (SELECT $columns FROM \"$table\") x" | LC_ALL=C sort | sed "s/^/$table\t/"
     done
 }
 
 data_mysql() {
   local db=$1
-  query "$db" "SET SESSION group_concat_max_len = 1000000; SELECT table_name, group_concat(concat('\`', column_name, '\`') ORDER BY ordinal_position)
+  query "$db" "SET SESSION group_concat_max_len = 1000000; SELECT table_name, group_concat(concat('quote(\`', column_name, '\`)') ORDER BY ordinal_position)
       FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name NOT LIKE 'DATABASECHANGELOG%'
       AND (table_name, column_name) NOT IN ($MASKED_COLUMNS) GROUP BY 1 ORDER BY 1" |
     while IFS=$'\t' read -r table columns; do
@@ -199,7 +199,7 @@ for kind in schema data; do
       /^#/ || NF == 0 { next }
       ($1 == engine || $1 == "*") && $2 == database && $3 == kind { sub(/^[^ ]+ [^ ]+ [^ ]+ /, ""); print }' "$KNOWN" > "$OUT/$DATABASE_KIND-$kind-known.txt"
   fi
-  grep -vxF -f "$OUT/$DATABASE_KIND-$kind-known.txt" "$OUT/$DATABASE_KIND-$kind-diff.txt" > "$OUT/$DATABASE_KIND-$kind-unexpected.txt" || [[ $? == 1 ]]
+  grep -avxF -f "$OUT/$DATABASE_KIND-$kind-known.txt" "$OUT/$DATABASE_KIND-$kind-diff.txt" > "$OUT/$DATABASE_KIND-$kind-unexpected.txt" || [[ $? == 1 ]]
   lines=$(wc -l < "$OUT/$DATABASE_KIND-$kind-a.txt")
   differences=$(wc -l < "$OUT/$DATABASE_KIND-$kind-diff.txt")
   unexpected=$(wc -l < "$OUT/$DATABASE_KIND-$kind-unexpected.txt")
@@ -210,6 +210,6 @@ for kind in schema data; do
     status=1
   fi
   # A known difference that no longer shows up should be removed from the list.
-  grep -vxF -f "$OUT/$DATABASE_KIND-$kind-diff.txt" "$OUT/$DATABASE_KIND-$kind-known.txt" | sed "s/^/::warning::$ENGINE $DATABASE_KIND $kind: known difference not seen: /" || true
+  grep -avxF -f "$OUT/$DATABASE_KIND-$kind-diff.txt" "$OUT/$DATABASE_KIND-$kind-known.txt" | sed "s/^/::warning::$ENGINE $DATABASE_KIND $kind: known difference not seen: /" || true
 done
 exit $status
