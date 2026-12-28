@@ -146,17 +146,20 @@ schema_mysql() {
 
 data_postgresql() {
   local db=$1
+  # Line breaks and tabs are escaped: sort works on lines, and readable() changes tabs.
   query "$db" "SELECT table_name, string_agg(quote_ident(column_name), ',' ORDER BY ordinal_position) FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name NOT LIKE 'databasechangelog%' AND (table_name, column_name) NOT IN ($MASKED_COLUMNS)
       GROUP BY 1 ORDER BY 1" |
     while IFS=$'\t' read -r table columns; do
-      query "$db" "SELECT replace(replace(x::text, '\', '\\\\'), E'\n', '\n') FROM (SELECT $columns FROM \"$table\") x" | LC_ALL=C sort | sed "s/^/$table\t/"
+      query "$db" "SELECT replace(replace(replace(x::text, '\', '\\\\'), E'\n', '\n'), E'\t', '\t') FROM (SELECT $columns FROM \"$table\") x" | LC_ALL=C sort | sed "s/^/$table\t/"
     done
 }
 
 data_mysql() {
   local db=$1
-  query "$db" "SET SESSION group_concat_max_len = 1000000; SELECT table_name, group_concat(concat('quote(\`', column_name, '\`)') ORDER BY ordinal_position)
+  # quote() tells null from the text NULL. Binary values need hex(): MySQL cannot convert all of them to text.
+  query "$db" "SET SESSION group_concat_max_len = 1000000; SELECT table_name, group_concat(concat(if(data_type LIKE '%binary' OR data_type LIKE '%blob' OR data_type = 'bit', 'hex', 'quote'),
+      '(\`', column_name, '\`)') ORDER BY ordinal_position)
       FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name NOT LIKE 'DATABASECHANGELOG%'
       AND (table_name, column_name) NOT IN ($MASKED_COLUMNS) GROUP BY 1 ORDER BY 1" |
     while IFS=$'\t' read -r table columns; do
