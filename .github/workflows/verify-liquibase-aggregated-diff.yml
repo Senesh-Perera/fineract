@@ -69,6 +69,7 @@ jobs:
             'fineract-provider/build.gradle' \
             'fineract-provider/src/changelogAggregation' \
             'scripts/compare-liquibase-aggregated-databases.sh' \
+            'scripts/test-compare-liquibase-aggregated-databases.sh' \
             '.github/liquibase-aggregated-known-differences.txt' \
             '.github/workflows/verify-liquibase-aggregated-diff.yml')
           if grep -Eq '/(aggregated|src/archive)/|/guard.xml$' <<< "$changes"; then
@@ -82,6 +83,50 @@ jobs:
             echo "No aggregated changelog changes in $range."
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
+
+  # Checks the compare script itself, also while there are no aggregated changelogs yet.
+  compare-script-test:
+    name: Compare script test (${{ matrix.engine }})
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: postgresql
+            image: postgres:18.3
+          - engine: mysql
+            image: mysql:8.4
+          - engine: mariadb
+            image: mariadb:12.2
+
+    env:
+      ENGINE: ${{ matrix.engine }}
+      DB_IMAGE: ${{ matrix.image }}
+      DB_CONTAINER: compare-test-db
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start the database
+        timeout-minutes: 5
+        run: |
+          if [[ "$ENGINE" == postgresql ]]; then
+            docker run -d --name "$DB_CONTAINER" -e POSTGRES_USER=root -e POSTGRES_PASSWORD=postgres "$DB_IMAGE"
+            until docker exec "$DB_CONTAINER" pg_isready -h 127.0.0.1 -q -U root -d postgres; do sleep 2; done
+          else
+            docker run -d --name "$DB_CONTAINER" -e MYSQL_ROOT_PASSWORD=mysql "$DB_IMAGE"
+            until docker exec -e MYSQL_PWD=mysql "$DB_CONTAINER" "$ENGINE" -uroot -h 127.0.0.1 -e 'SELECT 1' > /dev/null 2>&1; do sleep 2; done
+          fi
+
+      - name: Test the compare script
+        run: scripts/test-compare-liquibase-aggregated-databases.sh "$ENGINE" "$DB_CONTAINER"
 
   aggregated-diff:
     name: Aggregated changelogs diff (${{ matrix.engine }})
