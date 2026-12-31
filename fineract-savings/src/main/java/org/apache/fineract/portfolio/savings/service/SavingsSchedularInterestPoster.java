@@ -152,9 +152,8 @@ public class SavingsSchedularInterestPoster {
                                         auditDatetime);
                             }
                         } else if (savingsAccountTransactionData.getTransactionType().isOverDraftInterestPosting()) {
-                            addJournalEntryPair(paramsForGLInsertion, savingsAccountData, savingsAccountTransactionData,
-                                    savingsAccountTransactionData.getAccountDebit(), savingsAccountTransactionData.getAccountCredit(),
-                                    savingsAccountTransactionData.getAmount(), currencyCode, userId, auditDatetime);
+                            addOverdraftInterestJournalEntries(paramsForGLInsertion, savingsAccountData, savingsAccountTransactionData,
+                                    currencyCode, userId, auditDatetime);
                         } else {
                             // the job only has GL rules for the transactions it posts; another type would otherwise be
                             // booked without accounts and fail the whole batch insert with a less obvious error
@@ -172,6 +171,29 @@ public class SavingsSchedularInterestPoster {
 
         if (paramsForGLInsertion != null && !paramsForGLInsertion.isEmpty()) {
             this.jdbcTemplate.batchUpdate(queryForJGLUpdate, paramsForGLInsertion);
+        }
+    }
+
+    // Split as the accounting processors split a manual posting: the client owes the overdrawn part, and anything
+    // above zero comes out of the balance.
+    private void addOverdraftInterestJournalEntries(final List<Object[]> paramsForGLInsertion, final SavingsAccountData savingsAccountData,
+            final SavingsAccountTransactionData savingsAccountTransactionData, final String currencyCode, final Long userId,
+            final OffsetDateTime auditDatetime) {
+        // cash-based products have no receivable mapping: the interest goes straight to income
+        final Long creditAccountId = savingsAccountData.isCashBasedAccountingEnabledOnSavingsProduct()
+                ? savingsAccountData.getGlAccountIdForIncomeFromInterest()
+                : savingsAccountData.getGlAccountIdForInterestReceivable();
+        final BigDecimal overdrawn = MathUtil.nullToZero(savingsAccountTransactionData.getOverdraftAmount());
+        final BigDecimal coveredByBalance = savingsAccountTransactionData.getAmount().subtract(overdrawn);
+        if (MathUtil.isGreaterThanZero(overdrawn)) {
+            addJournalEntryPair(paramsForGLInsertion, savingsAccountData, savingsAccountTransactionData,
+                    savingsAccountData.getGlAccountIdForOverdraftPorfolio(), creditAccountId, overdrawn, currencyCode, userId,
+                    auditDatetime);
+        }
+        if (MathUtil.isGreaterThanZero(coveredByBalance)) {
+            addJournalEntryPair(paramsForGLInsertion, savingsAccountData, savingsAccountTransactionData,
+                    savingsAccountData.getGlAccountIdForSavingsControl(), creditAccountId, coveredByBalance, currencyCode, userId,
+                    auditDatetime);
         }
     }
 

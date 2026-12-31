@@ -114,9 +114,6 @@ public class SavingsAccountTransactionData implements Serializable {
     private Boolean isOverdraft;
     private transient boolean forceTransaction;
 
-    private Long accountCredit;
-    private Long accountDebit;
-
     protected SavingsAccountTransactionData(final Long id, final SavingsAccountTransactionEnumData transactionType,
             final PaymentDetailData paymentDetailData, final Long savingsId, final String savingsAccountNo, final ExternalId externalId,
             final LocalDate transactionDate, final CurrencyData currency, final BigDecimal amount, final BigDecimal outstandingChargeAmount,
@@ -749,13 +746,5 @@ public class SavingsAccountTransactionData implements Serializable {
 
     public TransactionEntryType getEntryType() {
         return entryType;
-    }
-
-    public void setAccountCredit(Long accountCredit) {
-        this.accountCredit = accountCredit;
-    }
-
-    public void setAccountDebit(Long accountDebit) {
-        this.accountDebit = accountDebit;
     }
 }

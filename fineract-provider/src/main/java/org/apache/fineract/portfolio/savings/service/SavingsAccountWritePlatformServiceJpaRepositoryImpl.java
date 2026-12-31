@@ -793,36 +793,17 @@ public class SavingsAccountWritePlatformServiceJpaRepositoryImpl implements Savi
                     isSavingsInterestPostingAtCurrentPeriodEnd, financialYearBeginningMonth, postInterestOnDate, backdatedTxnsAllowedTill,
                     savingsAccountData);
 
-            // the job books journal entries for these new postings from the accounts chosen here,
-            // with or without the pivot date configuration
+            // the job books journal entries for these new postings, with or without the pivot date configuration
             List<SavingsAccountTransactionData> transactions = savingsAccountData.getSavingsAccountTransactionData();
             for (SavingsAccountTransactionData accountTransaction : transactions) {
                 if (accountTransaction.getId() == null) {
                     savingsAccountData.setNewSavingsAccountTransactionData(accountTransaction);
-                    selectAccountId(accountTransaction, savingsAccountData);
                 }
             }
             savingsAccountData.setExistingTransactionIds(existingTransactionIds);
             savingsAccountData.setExistingReversedTransactionIds(existingReversedTransactionIds);
         }
         return savingsAccountData;
-    }
-
-    public void selectAccountId(SavingsAccountTransactionData accountTransaction, SavingsAccountData savingsAccountData) {
-        SavingsAccountTransactionType transactionType = SavingsAccountTransactionType
-                .fromInt(accountTransaction.getTransactionType().getId().intValue());
-        // cash-based products have no payable or receivable mappings: interest goes straight to expense or income
-        boolean cashBased = savingsAccountData.isCashBasedAccountingEnabledOnSavingsProduct();
-        // interest postings are booked from SavingsInterestPostingLegs, the rules the accounting processors use
-        if (transactionType.isOverDraftInterestPosting()) {
-            if (MathUtil.isGreaterThanZero(accountTransaction.getRunningBalance())) {
-                accountTransaction.setAccountDebit(savingsAccountData.getGlAccountIdForSavingsControl());
-            } else {
-                accountTransaction.setAccountDebit(savingsAccountData.getGlAccountIdForOverdraftPorfolio());
-            }
-            accountTransaction.setAccountCredit(cashBased ? savingsAccountData.getGlAccountIdForIncomeFromInterest()
-                    : savingsAccountData.getGlAccountIdForInterestReceivable());
-        }
     }
 
     @Override

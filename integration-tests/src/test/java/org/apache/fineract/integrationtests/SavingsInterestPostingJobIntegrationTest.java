@@ -220,6 +220,36 @@ public class SavingsInterestPostingJobIntegrationTest extends FeignSavingsTestBa
     }
 
     @Test
+    public void testPostInterestJobSplitsOverdraftInterestThatTakesTheBalanceBelowZero() {
+        final Account savingsControl = accountHelper.createLiabilityAccount("Savings Control");
+        final Account overdraftPortfolioControl = accountHelper.createAssetAccount("Overdraft Portfolio Control");
+        final Account incomeFromInterest = accountHelper.createIncomeAccount("Income From Interest");
+
+        businessDateHelper.runAt("2022-04-01", () -> {
+            final Long productId = savingsProductHelper
+                    .createSavingsProduct(cashBasedOverdraftProduct(savingsControl, overdraftPortfolioControl, incomeFromInterest))
+                    .getResourceId();
+            final Long savingsId = createActiveSavings("01 March 2022", productId);
+            withdraw(savingsId, "1000", "01 March 2022");
+            deposit(savingsId, "1004", "31 March 2022");
+
+            schedulerHelper.executeAndAwaitJob(POST_INTEREST_JOB_NAME);
+
+            final SavingsAccountTransactionData posting = interestPostings(savingsId, false, OVERDRAFT_INTEREST).findFirst().orElseThrow();
+            // 10% on 1000 for 1 to 30 March, compounded daily; the balance of 4 covers only part of it
+            SavingsTestValidators.verifyAmount(new BigDecimal("8.2531"), posting.getAmount(), "Overdraft interest");
+            final List<JournalEntryTransactionItem> entries = journalEntriesOf(posting);
+            assertEquals(4, entries.size(), "One debit and credit pair for each part of the interest");
+            assertEquals(0, new BigDecimal("4").compareTo(entryAmount(entries, DEBIT, savingsControl)),
+                    "The part covered by the balance is debited to savings control");
+            assertEquals(0, new BigDecimal("4.2531").compareTo(entryAmount(entries, DEBIT, overdraftPortfolioControl)),
+                    "The overdrawn part is debited to the overdraft portfolio");
+            assertEquals(0, posting.getAmount().compareTo(entryAmount(entries, CREDIT, incomeFromInterest)),
+                    "The whole interest is income");
+        });
+    }
+
+    @Test
     public void testSavingsDailyInterestPostingJob() {
         businessDateHelper.runAt(POSTING_JOB_BUSINESS_DATE.toString(), () -> {
             final Long savingsId = createActiveDailyPostingSavings(START_DATE);
@@ -696,6 +726,29 @@ public class SavingsInterestPostingJobIntegrationTest extends FeignSavingsTestBa
 
         return savingsProductHelper.createSavingsProduct(SavingsRequestBuilders.withAccrualAccountingMappings(request, assetAccount,
                 liabilityAccount, incomeAccount, expenseAccount, interestReceivableAccount)).getResourceId();
+    }
+
+    /** Cash-based accounting with overdraft interest only, posted monthly. */
+    private PostSavingsProductsRequest cashBasedOverdraftProduct(final Account savingsControl, final Account overdraftPortfolioControl,
+            final Account incomeFromInterest) {
+        final Account savingsReference = accountHelper.createAssetAccount("Savings Reference");
+        final Account transfersInSuspense = accountHelper.createLiabilityAccount("Transfers In Suspense");
+        final Account incomeFromFee = accountHelper.createIncomeAccount("Income From Fee");
+        final Account incomeFromPenalty = accountHelper.createIncomeAccount("Income From Penalty");
+        final Account interestOnSavings = accountHelper.createExpenseAccount("Interest On Savings");
+        final Account writeOff = accountHelper.createExpenseAccount("Write Off");
+        return overdraftMonthlyPostingRequest(OVERDRAFT_INTEREST_RATE)//
+                .nominalAnnualInterestRate(0.0)//
+                .accountingRule(SavingsTestData.AccountingRule.CASH_BASED)//
+                .savingsReferenceAccountId(SavingsRequestBuilders.accountId(savingsReference))//
+                .overdraftPortfolioControlId(SavingsRequestBuilders.accountId(overdraftPortfolioControl))//
+                .savingsControlAccountId(SavingsRequestBuilders.accountId(savingsControl))//
+                .transfersInSuspenseAccountId(SavingsRequestBuilders.accountId(transfersInSuspense))//
+                .incomeFromFeeAccountId(SavingsRequestBuilders.accountId(incomeFromFee))//
+                .incomeFromPenaltyAccountId(SavingsRequestBuilders.accountId(incomeFromPenalty))//
+                .incomeFromInterestId(SavingsRequestBuilders.accountId(incomeFromInterest))//
+                .interestOnSavingsAccountId(SavingsRequestBuilders.accountId(interestOnSavings))//
+                .writeOffAccountId(SavingsRequestBuilders.accountId(writeOff));
     }
 
     private PostSavingsProductsRequest overdraftMonthlyPostingRequest(final BigDecimal overdraftInterestRate) {

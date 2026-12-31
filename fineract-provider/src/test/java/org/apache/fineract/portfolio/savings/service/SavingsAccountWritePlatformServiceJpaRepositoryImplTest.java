@@ -79,7 +79,6 @@ import org.apache.fineract.portfolio.charge.domain.ChargeTimeType;
 import org.apache.fineract.portfolio.client.domain.ClientTransactionRepository;
 import org.apache.fineract.portfolio.note.domain.NoteRepository;
 import org.apache.fineract.portfolio.paymentdetail.service.PaymentDetailWritePlatformService;
-import org.apache.fineract.portfolio.savings.SavingsAccountTransactionType;
 import org.apache.fineract.portfolio.savings.data.SavingsAccountChargeDataValidator;
 import org.apache.fineract.portfolio.savings.data.SavingsAccountData;
 import org.apache.fineract.portfolio.savings.data.SavingsAccountDataValidator;
@@ -117,13 +116,6 @@ import org.mockito.quality.Strictness;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class SavingsAccountWritePlatformServiceJpaRepositoryImplTest {
-
-    private static final Long INTEREST_ON_SAVINGS_GL_ACCOUNT_ID = 101L;
-    private static final Long SAVINGS_CONTROL_GL_ACCOUNT_ID = 102L;
-    private static final Long INTEREST_PAYABLE_GL_ACCOUNT_ID = 103L;
-    private static final Long INCOME_FROM_INTEREST_GL_ACCOUNT_ID = 105L;
-    private static final Long OVERDRAFT_PORTFOLIO_GL_ACCOUNT_ID = 106L;
-    private static final Long INTEREST_RECEIVABLE_GL_ACCOUNT_ID = 107L;
 
     @Mock
     private PlatformSecurityContext context;
@@ -770,62 +762,15 @@ class SavingsAccountWritePlatformServiceJpaRepositoryImplTest {
         return transaction;
     }
 
-    @Test
-    void selectAccountId_interestPosting_leavesTheAccountsToTheSharedRules() {
-        final SavingsAccountTransactionData transaction = transactionOfType(SavingsAccountTransactionType.INTEREST_POSTING);
-
-        service.selectAccountId(transaction, savingsAccountWithGlAccounts(true));
-        service.selectAccountId(transaction, savingsAccountWithGlAccounts(false));
-
-        verify(transaction, never()).setAccountDebit(any());
-        verify(transaction, never()).setAccountCredit(any());
-    }
-
-    @Test
-    void selectAccountId_cashBasedOverdraftInterestOnNegativeBalance_debitsOverdraftPortfolio() {
-        final SavingsAccountTransactionData transaction = transactionOfType(SavingsAccountTransactionType.OVERDRAFT_INTEREST);
-        when(transaction.getRunningBalance()).thenReturn(new BigDecimal("-100"));
-
-        service.selectAccountId(transaction, savingsAccountWithGlAccounts(true));
-
-        verify(transaction).setAccountDebit(OVERDRAFT_PORTFOLIO_GL_ACCOUNT_ID);
-        verify(transaction).setAccountCredit(INCOME_FROM_INTEREST_GL_ACCOUNT_ID);
-    }
-
-    @Test
-    void selectAccountId_cashBasedOverdraftInterestOnPositiveBalance_debitsSavingsControl() {
-        final SavingsAccountTransactionData transaction = transactionOfType(SavingsAccountTransactionType.OVERDRAFT_INTEREST);
-        when(transaction.getRunningBalance()).thenReturn(new BigDecimal("100"));
-
-        service.selectAccountId(transaction, savingsAccountWithGlAccounts(true));
-
-        verify(transaction).setAccountDebit(SAVINGS_CONTROL_GL_ACCOUNT_ID);
-        verify(transaction).setAccountCredit(INCOME_FROM_INTEREST_GL_ACCOUNT_ID);
-    }
-
-    @Test
-    void selectAccountId_accrualOverdraftInterest_creditsInterestReceivable() {
-        final SavingsAccountTransactionData transaction = transactionOfType(SavingsAccountTransactionType.OVERDRAFT_INTEREST);
-        when(transaction.getRunningBalance()).thenReturn(new BigDecimal("-100"));
-
-        service.selectAccountId(transaction, savingsAccountWithGlAccounts(false));
-
-        verify(transaction).setAccountDebit(OVERDRAFT_PORTFOLIO_GL_ACCOUNT_ID);
-        verify(transaction).setAccountCredit(INTEREST_RECEIVABLE_GL_ACCOUNT_ID);
-    }
-
     @ParameterizedTest(name = "backdatedTxnsAllowedTill={0}")
     @ValueSource(booleans = { false, true })
-    void postInterestForJob_newPosting_getsGlAccountsWithAndWithoutPivotDateConfig(final boolean backdatedTxnsAllowedTill) {
+    void postInterestForJob_newPosting_isHandedToTheJobWithAndWithoutPivotDateConfig(final boolean backdatedTxnsAllowedTill) {
         setupTenantContext(LocalDate.of(2025, 4, 1));
-        final SavingsAccountData account = savingsAccountWithGlAccounts(false);
-        final SavingsAccountTransactionData existingDeposit = transactionOfType(SavingsAccountTransactionType.DEPOSIT);
+        final SavingsAccountData account = mock(SavingsAccountData.class);
+        final SavingsAccountTransactionData existingDeposit = mock(SavingsAccountTransactionData.class);
         when(existingDeposit.getId()).thenReturn(1L);
-        // the job books overdraft interest from the accounts chosen here; an interest posting is booked from
-        // SavingsInterestPostingLegs and gets none (selectAccountId_interestPosting_leavesTheAccountsToTheSharedRules)
-        final SavingsAccountTransactionData newPosting = transactionOfType(SavingsAccountTransactionType.OVERDRAFT_INTEREST);
+        final SavingsAccountTransactionData newPosting = mock(SavingsAccountTransactionData.class);
         when(newPosting.getId()).thenReturn(null);
-        when(newPosting.getRunningBalance()).thenReturn(new BigDecimal("-100"));
         when(account.getNominalAnnualInterestRate()).thenReturn(new BigDecimal("5"));
         when(account.getSavingsAccountTransactionData()).thenReturn(List.of(existingDeposit, newPosting));
         when(configurationDomainService.retrieveFinancialYearBeginningMonth()).thenReturn(1);
@@ -834,28 +779,8 @@ class SavingsAccountWritePlatformServiceJpaRepositoryImplTest {
 
         service.postInterest(account, false, null, backdatedTxnsAllowedTill);
 
-        verify(newPosting).setAccountDebit(OVERDRAFT_PORTFOLIO_GL_ACCOUNT_ID);
-        verify(newPosting).setAccountCredit(INTEREST_RECEIVABLE_GL_ACCOUNT_ID);
-        verify(existingDeposit, never()).setAccountDebit(any());
-        verify(existingDeposit, never()).setAccountCredit(any());
-    }
-
-    private static SavingsAccountTransactionData transactionOfType(final SavingsAccountTransactionType type) {
-        final SavingsAccountTransactionData transaction = mock(SavingsAccountTransactionData.class);
-        when(transaction.getTransactionType()).thenReturn(SavingsEnumerations.transactionType(type));
-        return transaction;
-    }
-
-    private static SavingsAccountData savingsAccountWithGlAccounts(final boolean cashBasedAccounting) {
-        final SavingsAccountData account = mock(SavingsAccountData.class);
-        when(account.isCashBasedAccountingEnabledOnSavingsProduct()).thenReturn(cashBasedAccounting);
-        when(account.getGlAccountIdForInterestOnSavings()).thenReturn(INTEREST_ON_SAVINGS_GL_ACCOUNT_ID);
-        when(account.getGlAccountIdForSavingsControl()).thenReturn(SAVINGS_CONTROL_GL_ACCOUNT_ID);
-        when(account.getGlAccountIdForInterestPayable()).thenReturn(INTEREST_PAYABLE_GL_ACCOUNT_ID);
-        when(account.getGlAccountIdForIncomeFromInterest()).thenReturn(INCOME_FROM_INTEREST_GL_ACCOUNT_ID);
-        when(account.getGlAccountIdForOverdraftPorfolio()).thenReturn(OVERDRAFT_PORTFOLIO_GL_ACCOUNT_ID);
-        when(account.getGlAccountIdForInterestReceivable()).thenReturn(INTEREST_RECEIVABLE_GL_ACCOUNT_ID);
-        return account;
+        verify(account).setNewSavingsAccountTransactionData(newPosting);
+        verify(account, never()).setNewSavingsAccountTransactionData(existingDeposit);
     }
 
     @Test

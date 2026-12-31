@@ -67,6 +67,7 @@ class SavingsSchedularInterestPosterJournalEntriesTest {
     private static final Long INTEREST_PAYABLE_GL_ACCOUNT_ID = 103L;
     private static final Long INCOME_FROM_INTEREST_GL_ACCOUNT_ID = 105L;
     private static final Long OVERDRAFT_PORTFOLIO_GL_ACCOUNT_ID = 106L;
+    private static final Long INTEREST_RECEIVABLE_GL_ACCOUNT_ID = 107L;
     private static final CurrencyData CURRENCY = new MonetaryCurrency("USD", 2, null).toData();
     private static final LocalDate POSTING_DATE = LocalDate.of(2026, 9, 30);
     private static final boolean CASH_BASED = true;
@@ -143,17 +144,31 @@ class SavingsSchedularInterestPosterJournalEntriesTest {
     }
 
     @Test
-    void overdraftInterestIsNotSplit() throws Exception {
-        final SavingsAccountTransactionData overdraftInterest = transaction(SavingsAccountTransactionType.OVERDRAFT_INTEREST, "5", "5",
-                OVERDRAFT_PORTFOLIO_GL_ACCOUNT_ID, INCOME_FROM_INTEREST_GL_ACCOUNT_ID);
+    void overdraftInterestThatTakesTheBalanceBelowZeroIsSplitBetweenSavingsControlAndOverdraftPortfolio() throws Exception {
+        assertThat(journalEntriesWrittenFor(overdraftInterest("10", "6"), CASH_BASED)).containsExactly("CREDIT 105 6", "DEBIT 106 6",
+                "CREDIT 105 4", "DEBIT 102 4");
+    }
 
-        assertThat(journalEntriesWrittenFor(overdraftInterest, CASH_BASED)).containsExactly("CREDIT 105 5", "DEBIT 106 5");
+    @Test
+    void overdraftInterestOnAnOverdrawnAccountIsDebitedToOverdraftPortfolioOnly() throws Exception {
+        assertThat(journalEntriesWrittenFor(overdraftInterest("5", "5"), CASH_BASED)).containsExactly("CREDIT 105 5", "DEBIT 106 5");
+    }
+
+    @Test
+    void overdraftInterestCoveredByTheBalanceIsDebitedToSavingsControlOnly() throws Exception {
+        assertThat(journalEntriesWrittenFor(overdraftInterest("5", null), CASH_BASED)).containsExactly("CREDIT 105 5", "DEBIT 102 5");
+    }
+
+    @Test
+    void accrualOverdraftInterestCreditsInterestReceivableForBothParts() throws Exception {
+        assertThat(journalEntriesWrittenFor(overdraftInterest("10", "6"), ACCRUAL)).containsExactly("CREDIT 107 6", "DEBIT 106 6",
+                "CREDIT 107 4", "DEBIT 102 4");
     }
 
     @Test
     void aTransactionTypeWithoutAGlRuleFailsTheJobWithAClearError() {
         // the job posts interest, overdraft interest and the tax withheld on interest, never a deposit
-        final SavingsAccountTransactionData deposit = transaction(SavingsAccountTransactionType.DEPOSIT, "5", null, null, null);
+        final SavingsAccountTransactionData deposit = transaction(SavingsAccountTransactionType.DEPOSIT, "5", null);
         final SavingsAccountData account = accountWith(deposit, CASH_BASED);
         when(savingsAccountWritePlatformService.postInterest(account, false, null, false)).thenReturn(account);
         poster.setSavingAccounts(List.of(account));
@@ -179,24 +194,23 @@ class SavingsSchedularInterestPosterJournalEntriesTest {
                 + " " + row[0] + " " + ((BigDecimal) row[12]).stripTrailingZeros().toPlainString()).toList();
     }
 
-    /**
-     * An interest posting gets no GL accounts from selectAccountId: the job books it from SavingsInterestPostingLegs.
-     */
     private static SavingsAccountTransactionData interestPosting(final String amount, final String overdraftAmount) {
-        return transaction(SavingsAccountTransactionType.INTEREST_POSTING, amount, overdraftAmount, null, null);
+        return transaction(SavingsAccountTransactionType.INTEREST_POSTING, amount, overdraftAmount);
     }
 
-    /** A new transaction from the posting service, with the GL accounts selectAccountId gave it. */
+    private static SavingsAccountTransactionData overdraftInterest(final String amount, final String overdraftAmount) {
+        return transaction(SavingsAccountTransactionType.OVERDRAFT_INTEREST, amount, overdraftAmount);
+    }
+
+    /** A new transaction from the posting service. */
     private static SavingsAccountTransactionData transaction(final SavingsAccountTransactionType type, final String amount,
-            final String overdraftAmount, final Long debitAccountId, final Long creditAccountId) {
+            final String overdraftAmount) {
         final SavingsAccountTransactionData transaction = SavingsAccountTransactionData.create(null,
                 SavingsEnumerations.transactionType(type), null, SAVINGS_ACCOUNT_ID, null, POSTING_DATE, CURRENCY, new BigDecimal(amount),
                 null, null, false, POSTING_DATE, false, null, POSTING_DATE, false);
         if (overdraftAmount != null) {
             transaction.updateOverdraftAmount(new BigDecimal(overdraftAmount));
         }
-        transaction.setAccountDebit(debitAccountId);
-        transaction.setAccountCredit(creditAccountId);
         return transaction;
     }
 
@@ -211,6 +225,8 @@ class SavingsSchedularInterestPosterJournalEntriesTest {
         when(account.getGlAccountIdForSavingsControl()).thenReturn(SAVINGS_CONTROL_GL_ACCOUNT_ID);
         when(account.getGlAccountIdForInterestPayable()).thenReturn(INTEREST_PAYABLE_GL_ACCOUNT_ID);
         when(account.getGlAccountIdForOverdraftPorfolio()).thenReturn(OVERDRAFT_PORTFOLIO_GL_ACCOUNT_ID);
+        when(account.getGlAccountIdForIncomeFromInterest()).thenReturn(INCOME_FROM_INTEREST_GL_ACCOUNT_ID);
+        when(account.getGlAccountIdForInterestReceivable()).thenReturn(INTEREST_RECEIVABLE_GL_ACCOUNT_ID);
         return account;
     }
 }
